@@ -740,7 +740,9 @@ fn canonical_bytes_are_not_json_decodable() {
 
 #[test]
 fn c7_schema_constants_are_frozen() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, SchemaVersion(1));
+    // Track 1 ruling R2 advances the schema to v2 (`0002_v2.sql`); the C7
+    // table set itself stays exactly 43 tables.
+    assert_eq!(CURRENT_SCHEMA_VERSION, SchemaVersion(2));
     assert_eq!(TABLE_NAMES.len(), EXPECTED_TABLE_COUNT);
     let mut names = TABLE_NAMES.to_vec();
     names.sort_unstable();
@@ -751,8 +753,8 @@ fn c7_schema_constants_are_frozen() {
 
     assert!(SchemaCompatibility::Current.permits_write_startup());
     assert!(!SchemaCompatibility::UnsupportedNewer {
-        found: SchemaVersion(2),
-        supported: SchemaVersion(1),
+        found: SchemaVersion(3),
+        supported: SchemaVersion(2),
     }
     .permits_write_startup());
 }
