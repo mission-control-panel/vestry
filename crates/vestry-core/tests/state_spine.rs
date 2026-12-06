@@ -5,19 +5,29 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use tempfile::TempDir;
-use vestry_core::contracts::adapter::{InboxKey, InboxSource, Role};
+use vestry_core::contracts::adapter::{
+    Architecture, CanaryEvidence, CanaryRecord, CanaryValidity, CapabilityEntry, CapabilityId,
+    CapabilityManifest, CapabilityState, DispatchPath, InboxKey, InboxSource, ManifestValidity,
+    OperatingSystem, Platform, Role, ToolName,
+};
 use vestry_core::contracts::audit::{
     canonical_bytes, AnchoredInvocationScope, AuditAction, AuditActor, AuditEventDraft,
     AuditGateRef, AuditOperation, AuditOutcome, AuditReason, AuditScope, ChainVerdict, PolicyRef,
     PreAnchorDiscoveryScope, StateCode,
 };
 use vestry_core::contracts::certificate::{CertificateAbsentReason, CertificateVerdict};
+use vestry_core::contracts::pin::{
+    AdapterId, AdapterVersion, ApiAliasOrTag, CredentialRef, DataCollection, Endpoint,
+    IdentityChannel, InstallationVersion, LogicalModelId, ModelPin, PinField, ProviderId,
+    RoutePolicy, TargetKind,
+};
 use vestry_core::contracts::primitives::{
     ActionId, AdmissionId, AnchorId, AttemptId, BranchName, CanaryId, CertificateId,
-    CreationFiletime, CriterionId, DaemonGeneration, DispatchId, DispatchOrdinal, EvidenceId,
-    Fence, FingerprintDigest, GitSha, GoalId, JobGeneration, LeaseId, ManifestId, OutboxId,
-    OutboxKey, PolicyRevision, ProcessRecordId, RedactionVersion, Revision, SafeCode,
-    SafeRelativePath, ScratchScope, Sha256Digest, TaskId, UtcMillis, WindowsAbsolutePath,
+    CreationFiletime, CriterionId, DaemonGeneration, DispatchId, DispatchOrdinal,
+    EnvironmentFingerprint, EvidenceId, EvidenceRevision, Fence, FingerprintDigest, GitSha, GoalId,
+    JobGeneration, LeaseId, ManifestId, OutboxId, OutboxKey, PinRevision, PolicyRevision,
+    ProcessRecordId, RedactionVersion, Revision, RouteFingerprint, SafeCode, SafeRelativePath,
+    ScratchScope, SessionId, Sha256Digest, TaskId, UtcMillis, WindowsAbsolutePath,
 };
 use vestry_core::contracts::process::{
     EnumerationCompleteness, ObserverIdentity, ProcessEnumeration, ProcessIdentity,
@@ -31,7 +41,7 @@ use vestry_core::contracts::state::{
 };
 use vestry_core::contracts::status::{
     AttemptState, DispatchIntentState, DispatchState, EvidenceIntegrity, EvidenceRecord,
-    EvidenceType, ProcessObservedState,
+    EvidenceStatus, EvidenceType, ProcessObservedState,
 };
 use vestry_core::state::SqliteStateStore;
 
@@ -212,6 +222,125 @@ fn outbox_intent(id: &str, key: &str) -> OutboxIntent {
     }
 }
 
+fn free_tier_pin() -> ModelPin {
+    ModelPin {
+        pin_revision: PinField::Present(PinRevision::FIRST),
+        target_kind: PinField::Present(TargetKind::FreeTier),
+        provider: PinField::Present(ProviderId::new("openrouter").expect("provider")),
+        logical_model: PinField::Present(LogicalModelId::new("model").expect("model")),
+        api_alias_or_tag: PinField::Present(ApiAliasOrTag::new("model:free").expect("alias")),
+        weight_digest: PinField::Absent,
+        runtime_version: PinField::Absent,
+        model_details: PinField::Absent,
+        endpoint: PinField::Present(Endpoint::new("https://openrouter.ai/api").expect("endpoint")),
+        route_policy: PinField::Present(RoutePolicy {
+            allow_fallbacks: false,
+            order: vec![],
+            only: vec![],
+            require_parameters: true,
+            data_collection: DataCollection::Deny,
+            disable_model_fallback: true,
+            disable_provider_fallback: true,
+        }),
+        identity_channel: PinField::Present(IdentityChannel::OpenRouterGeneration),
+        adapter_executable_digest: PinField::Present(Sha256Digest::digest(b"adapter-exe")),
+        adapter_version: PinField::Present(AdapterVersion::new("1").expect("version")),
+        config_digest: PinField::Present(Sha256Digest::digest(b"adapter-config")),
+        credential_ref: PinField::Present(
+            CredentialRef::new("credential:openrouter").expect("credential"),
+        ),
+        allowed_variants: PinField::Absent,
+    }
+}
+
+fn capability_manifest(manifest_id: &str) -> CapabilityManifest {
+    CapabilityManifest {
+        manifest_id: ManifestId::new(manifest_id).expect("manifest"),
+        schema_version: 1,
+        adapter_id: AdapterId::new("adapter_t").expect("adapter"),
+        installation_version: InstallationVersion::new("1.0.0").expect("installation"),
+        executable_digest: Sha256Digest::digest(b"adapter-exe"),
+        environment_fingerprint: EnvironmentFingerprint(Sha256Digest::digest(b"environment")),
+        policy_profile_digest: Sha256Digest::digest(b"policy-profile"),
+        requested_model_pin: free_tier_pin(),
+        qualified_at: UtcMillis(1_763_100_000_000),
+        platform: Platform {
+            os: OperatingSystem::Windows,
+            arch: Architecture::X86_64,
+        },
+        evidence_revision: EvidenceRevision(1),
+        capabilities: vec![CapabilityEntry {
+            id: CapabilityId::FinalToolPolicy,
+            state: CapabilityState::Supported,
+            conditions: Vec::new(),
+            proof_ids: Vec::new(),
+            limitations: Vec::new(),
+        }],
+        validity: ManifestValidity::Current,
+    }
+}
+
+fn canary_record(canary_id: &str, manifest_id: &str) -> CanaryRecord {
+    CanaryRecord {
+        canary_id: CanaryId::new(canary_id).expect("canary"),
+        manifest_id: ManifestId::new(manifest_id).expect("manifest"),
+        dispatch_path: DispatchPath::CliDefault,
+        role: Role::Worker,
+        policy_digest: Sha256Digest::digest(b"policy"),
+        model_pin: free_tier_pin(),
+        route_fingerprint: RouteFingerprint(Sha256Digest::digest(b"route")),
+        result: EvidenceStatus::pass(),
+        evidence: CanaryEvidence::FinalToolInventory {
+            session_id: SessionId::new("sess_canary").expect("session"),
+            inventory_digest: Sha256Digest::digest(b"inventory"),
+            tool_names: vec![ToolName(SafeCode::new("shell").expect("tool"))],
+        },
+        evidence_digest: Sha256Digest::digest(b"canary-evidence"),
+        observed_at: UtcMillis(1_763_100_000_000),
+        validity: CanaryValidity::Current,
+    }
+}
+
+/// v2 makes `dispatches.admission_id` / `manifest_id` / `canary_id` real
+/// foreign keys, so a launch intent requires its producer rows in the same
+/// commit (deferred FK checks run at COMMIT). Ids are derived from the attempt
+/// so chained launches do not collide.
+fn adapter_parents(attempt: &str) -> Vec<StateMutation> {
+    let manifest_id = format!("manifest_{attempt}");
+    let canary_id = format!("canary_{attempt}");
+    let admission_id = format!("adm_{attempt}");
+    vec![
+        StateMutation {
+            target: StateTarget::Manifest(ManifestId::new(&manifest_id).expect("manifest")),
+            expected_revision: None,
+            op: StateOp::InsertCapabilityManifest {
+                manifest: capability_manifest(&manifest_id),
+            },
+        },
+        StateMutation {
+            target: StateTarget::Canary(CanaryId::new(&canary_id).expect("canary")),
+            expected_revision: None,
+            op: StateOp::InsertCanaryResult {
+                canary_id: CanaryId::new(&canary_id).expect("canary"),
+                adapter_id: AdapterId::new("adapter_t").expect("adapter"),
+                record: canary_record(&canary_id, &manifest_id),
+                created_at_ms: UtcMillis(1_763_100_000_000),
+            },
+        },
+        StateMutation {
+            target: StateTarget::Admission(AdmissionId::new(&admission_id).expect("admission")),
+            expected_revision: None,
+            op: StateOp::InsertInvocationAdmission {
+                admission_id: AdmissionId::new(&admission_id).expect("admission"),
+                attempt_id: AttemptId::new(attempt).expect("attempt"),
+                manifest_id: ManifestId::new(&manifest_id).expect("manifest"),
+                canary_id: CanaryId::new(&canary_id).expect("canary"),
+                created_at_ms: UtcMillis(1_763_100_000_000),
+            },
+        },
+    ]
+}
+
 fn launch_mutation(dispatch: &str, attempt: &str) -> StateMutation {
     StateMutation {
         target: StateTarget::Dispatch(DispatchId::new(dispatch).expect("dispatch")),
@@ -219,14 +348,21 @@ fn launch_mutation(dispatch: &str, attempt: &str) -> StateMutation {
         op: StateOp::RecordLaunchIntent {
             dispatch_id: DispatchId::new(dispatch).expect("dispatch"),
             attempt_id: AttemptId::new(attempt).expect("attempt"),
-            admission_id: AdmissionId::new("adm_t").expect("admission"),
-            manifest_id: ManifestId::new("manifest_t").expect("manifest"),
-            canary_id: CanaryId::new("canary_t").expect("canary"),
+            admission_id: AdmissionId::new(format!("adm_{attempt}")).expect("admission"),
+            manifest_id: ManifestId::new(format!("manifest_{attempt}")).expect("manifest"),
+            canary_id: CanaryId::new(format!("canary_{attempt}")).expect("canary"),
             lease_id: None,
             fence: Fence::INITIAL,
             intent_state: DispatchIntentState::Recorded,
         },
     }
+}
+
+/// Producer rows plus the launch intent in one commit.
+fn launch_mutations(dispatch: &str, attempt: &str) -> Vec<StateMutation> {
+    let mut mutations = adapter_parents(attempt);
+    mutations.push(launch_mutation(dispatch, attempt));
+    mutations
 }
 
 async fn begin_and_launch(
@@ -248,7 +384,7 @@ async fn begin_and_launch(
         .submit(build_txn(
             "launch",
             1,
-            vec![launch_mutation(dispatch, attempt)],
+            launch_mutations(dispatch, attempt),
             Vec::new(),
             Vec::new(),
         ))
@@ -352,6 +488,27 @@ fn proof_evidence(
     }
 }
 
+/// T59 N1: the termination-proof authority chain requires a matching audit
+/// draft in the same commit (`dispatch`, `evidence`, `proof_digest`).
+fn proof_draft(
+    dispatch: &str,
+    evidence: &str,
+    digest: Sha256Digest,
+    recorded_at_ms: i64,
+) -> AuditEventDraft {
+    draft(
+        AuditAction::TerminationProof {
+            dispatch_id: DispatchId::new(dispatch).expect("dispatch"),
+            evidence_id: EvidenceId::new(evidence).expect("evidence"),
+            proof_digest: digest,
+        },
+        draft_b().scope,
+        vec![EvidenceId::new(evidence).expect("evidence")],
+        AuditOutcome::Succeeded,
+        recorded_at_ms,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // 1. Migration train
 // ---------------------------------------------------------------------------
@@ -380,7 +537,7 @@ async fn migration_train_creates_exactly_the_43_designed_tables() {
             |row| row.get(0),
         )
         .expect("schema_migrations row");
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     let journal: String = connection
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .expect("journal mode");
@@ -510,7 +667,7 @@ async fn newer_schema_fails_closed() {
     connection
         .execute(
             "INSERT INTO schema_migrations (version, checksum, applied_at_ms, binary_revision)
-             VALUES (2, 'future', 0, 'future-binary')",
+             VALUES (3, 'future', 0, 'future-binary')",
             [],
         )
         .expect("insert future migration");
@@ -522,8 +679,8 @@ async fn newer_schema_fails_closed() {
     assert!(matches!(
         error,
         StateError::SchemaNewer {
-            found: SchemaVersion(2),
-            supported: SchemaVersion(1)
+            found: SchemaVersion(3),
+            supported: SchemaVersion(2)
         }
     ));
 }
@@ -927,20 +1084,7 @@ async fn optimistic_revision_conflict_is_typed() {
         .submit(build_txn(
             "launch",
             1,
-            vec![StateMutation {
-                target: StateTarget::Dispatch(DispatchId::new("dsp_1").expect("dispatch")),
-                expected_revision: None,
-                op: StateOp::RecordLaunchIntent {
-                    dispatch_id: DispatchId::new("dsp_1").expect("dispatch"),
-                    attempt_id: AttemptId::new("att_1").expect("attempt"),
-                    admission_id: AdmissionId::new("adm_1").expect("admission"),
-                    manifest_id: ManifestId::new("manifest_1").expect("manifest"),
-                    canary_id: CanaryId::new("canary_1").expect("canary"),
-                    lease_id: None,
-                    fence: Fence::INITIAL,
-                    intent_state: DispatchIntentState::Recorded,
-                },
-            }],
+            launch_mutations("dsp_1", "att_1"),
             Vec::new(),
             Vec::new(),
         ))
@@ -1068,7 +1212,7 @@ async fn record_process_identity_cannot_retarget_a_bound_dispatch() {
         .submit(build_txn(
             "launch",
             1,
-            vec![launch_mutation("dsp_bound", "att_bound")],
+            launch_mutations("dsp_bound", "att_bound"),
             Vec::new(),
             Vec::new(),
         ))
@@ -1235,20 +1379,7 @@ async fn recovery_view_is_a_consistent_snapshot_including_adapter_sessions() {
         .submit(build_txn(
             "launch",
             1,
-            vec![StateMutation {
-                target: StateTarget::Dispatch(DispatchId::new("dsp_1").expect("dispatch")),
-                expected_revision: None,
-                op: StateOp::RecordLaunchIntent {
-                    dispatch_id: DispatchId::new("dsp_1").expect("dispatch"),
-                    attempt_id: AttemptId::new("att_1").expect("attempt"),
-                    admission_id: AdmissionId::new("adm_1").expect("admission"),
-                    manifest_id: ManifestId::new("manifest_1").expect("manifest"),
-                    canary_id: CanaryId::new("canary_1").expect("canary"),
-                    lease_id: None,
-                    fence: Fence::INITIAL,
-                    intent_state: DispatchIntentState::Recorded,
-                },
-            }],
+            launch_mutations("dsp_1", "att_1"),
             Vec::new(),
             vec![outbox_intent("outbox_view", "card:22")],
         ))
@@ -1458,7 +1589,12 @@ async fn termination_proof_complete_commits_evidence_state_audit_and_transition(
                     },
                 },
             ],
-            vec![draft_a()],
+            vec![proof_draft(
+                "dsp_p",
+                "ev_p",
+                Sha256Digest::digest(b"ev_p"),
+                1_763_100_000_123,
+            )],
             Vec::new(),
         ))
         .await
@@ -1525,7 +1661,12 @@ async fn termination_proof_unavailable_commits_recovery_with_unavailable_evidenc
                     op: StateOp::RecordTerminationProof { proof },
                 },
             ],
-            vec![draft_a()],
+            vec![proof_draft(
+                "dsp_u",
+                "ev_u",
+                Sha256Digest::digest(b"ev_u"),
+                1_763_100_000_123,
+            )],
             Vec::new(),
         ))
         .await
@@ -1564,7 +1705,12 @@ async fn termination_proof_unavailable_commits_recovery_with_unavailable_evidenc
                     op: StateOp::RecordTerminationProof { proof },
                 },
             ],
-            vec![draft_a()],
+            vec![proof_draft(
+                "dsp_v",
+                "ev_v",
+                Sha256Digest::digest(b"ev_v"),
+                1_763_100_000_123,
+            )],
             Vec::new(),
         ))
         .await
@@ -1676,7 +1822,12 @@ async fn termination_proof_without_companions_is_rejected_and_rolls_back() {
                     },
                 },
             ],
-            vec![draft_a()],
+            vec![proof_draft(
+                "dsp_other",
+                "ev_r",
+                Sha256Digest::digest(b"ev_r"),
+                1_763_100_000_123,
+            )],
             Vec::new(),
         ))
         .await
@@ -1970,7 +2121,7 @@ async fn recovery_view_round_trips_repository_lease_scope() {
         .submit(build_txn(
             "launch",
             1,
-            vec![launch_mutation("dsp_lease", "att_lease")],
+            launch_mutations("dsp_lease", "att_lease"),
             Vec::new(),
             Vec::new(),
         ))
@@ -2129,10 +2280,7 @@ async fn reader_snapshot_is_consistent_under_concurrent_writes() {
                 let txn = build_txn(
                     &format!("write-{index}"),
                     1,
-                    vec![launch_mutation(
-                        &format!("dsp_{index}"),
-                        &format!("att_{index}"),
-                    )],
+                    launch_mutations(&format!("dsp_{index}"), &format!("att_{index}")),
                     vec![draft_a()],
                     Vec::new(),
                 );
