@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: SchemaVersion = SchemaVersion(1);
+/// v2 (Track 1, PM ruling R2) adds the FK rebuilds, `dispatches.certificate_id`,
+/// reservation columns and the LLD-named indexes. The table set stays at 43.
+pub const CURRENT_SCHEMA_VERSION: SchemaVersion = SchemaVersion(2);
 pub const EXPECTED_TABLE_COUNT: usize = 43;
 
 /// The 43 table names in LLD §3 design order.

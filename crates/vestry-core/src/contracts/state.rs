@@ -5,14 +5,17 @@
 
 use std::collections::HashSet;
 
-use super::adapter::PinFailure;
+use super::adapter::{CanaryRecord, CapabilityManifest, PinFailure, UsageStep};
 use super::audit::{AuditEventDraft, AuditHead};
+use super::certificate::CertificateInvalidReason;
 use super::doctor::AdapterSessionRecord;
+use super::pin::AdapterId;
 use super::primitives::{
-    AdmissionId, ApprovalId, AttemptId, AuditSequence, BranchName, CanaryId, CertificateId,
-    DaemonGeneration, DispatchId, DispatchOrdinal, EvidenceId, Fence, FingerprintDigest, GitSha,
-    JobGeneration, LeaseId, ManifestId, OutboxId, OutboxKey, ProcessRecordId, Revision, SafeId,
-    SessionId, Sha256Digest, StateRequestId, TaskId, UtcMillis, WindowsAbsolutePath,
+    AdmissionId, AnchorId, ApprovalId, AttemptId, AuditSequence, BranchName, CanaryId,
+    CertificateId, ClarificationId, CriterionId, DaemonGeneration, DispatchId, DispatchOrdinal,
+    EvidenceId, Fence, FingerprintDigest, GateArtefactId, GitSha, GoalId, JobGeneration, LeaseId,
+    ManifestId, OutboxId, OutboxKey, ProcessRecordId, Revision, SafeCode, SafeId, SessionId,
+    Sha256Digest, StateRequestId, TaskId, UtcMillis, WindowsAbsolutePath,
 };
 use super::process::{ProcessIdentity, RecoveryReason, TerminationProofEvidence};
 use super::schema::SchemaVersion;
@@ -42,7 +45,12 @@ pub trait StateReader: Send + Sync {
 /// A validated all-or-nothing transaction envelope. Construct with
 /// [`StateTxn::new`]; fields are private so audit/outbox cannot be committed
 /// separately by mistake.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Eq` is intentionally absent: the Track 1 additive `InsertUsageStep` op
+/// carries the adapter's typed `UsageStep`, whose D44 cost is an `f64`
+/// (`Some(0.0)` is a reported zero, `None` is unknown). Equality remains
+/// available through `PartialEq`.
+#[derive(Debug, Clone, PartialEq)]
 pub struct StateTxn {
     request_id: StateRequestId,
     generation: DaemonGeneration,
@@ -118,7 +126,7 @@ impl StateTxn {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StateMutation {
     pub target: StateTarget,
     pub expected_revision: Option<Revision>,
@@ -138,11 +146,55 @@ pub enum StateTarget {
     Approval(ApprovalId),
     AuditChain,
     Session(SessionId),
+    // -- Track 1 additive surface (PM ruling R1). New targets only; every
+    // pre-existing target keeps its meaning and encoding.
+    Goal(GoalId),
+    Anchor(AnchorId),
+    GateArtefact(GateArtefactId),
+    Clarification(ClarificationId),
+    /// `issue_budgets` is keyed by the stable `(project_id, issue_id)` pair.
+    IssueBudget {
+        project_id: SafeId,
+        issue_id: SafeId,
+    },
+    /// `repair_cycles` is keyed by `(project_id, issue_id, ordinal)`.
+    RepairCycle {
+        project_id: SafeId,
+        issue_id: SafeId,
+        ordinal: u8,
+    },
+    WatchdogEpisode(SafeId),
+    /// `invocation_admissions` producer for the v2 dispatch/manifest/canary FKs.
+    Admission(AdmissionId),
+    Manifest(ManifestId),
+    Canary(CanaryId),
+    UsageStep(SafeId),
+    ReadinessCertificate(CertificateId),
+    AdapterStore(SafeId),
+    Attention(super::primitives::AttentionId),
+    Criterion(CriterionId),
+    AnchorCriterion {
+        anchor_id: AnchorId,
+        criterion_id: CriterionId,
+    },
+    TaskCriterion {
+        task_id: TaskId,
+        criterion_id: CriterionId,
+    },
+    ObjectCriterion {
+        object_kind: SafeCode,
+        object_id: SafeId,
+        criterion_id: CriterionId,
+    },
+    CheckResult(super::primitives::CheckResultId),
 }
 
 /// No `AppendOutbox` op: outbox intents travel only in `StateTxn.outbox`
 /// (PM decision P1-13) so one intent cannot commit twice.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Eq` is intentionally absent: `InsertUsageStep` carries the typed adapter
+/// `UsageStep` whose D44 cost is an `f64`.
+#[derive(Debug, Clone, PartialEq)]
 pub enum StateOp {
     BeginDaemonGeneration {
         started_at_ms: UtcMillis,
@@ -203,6 +255,182 @@ pub enum StateOp {
         digest: Sha256Digest,
         aggregate_sequence: u64,
     },
+    // -- Track 1 additive surface (PM ruling R1). No existing variant changes
+    // meaning, encoding or validation; these are new operations on the same
+    // single writer thread with the same transaction rules.
+    //
+    // `issue_budgets.repair_count < 2`, the next ordinal 1..2 in
+    // `repair_cycles`, and the linked repair attempt commit atomically. The
+    // same trigger key with the identical failed-candidate digest returns the
+    // existing reservation; different content conflicts.
+    ReserveRepair {
+        repair_cycle_id: SafeId,
+        project_id: SafeId,
+        issue_id: SafeId,
+        ordinal: u8,
+        trigger_key: SafeCode,
+        failed_candidate_digest: Sha256Digest,
+        attempt_id: AttemptId,
+        budget_expected_revision: Option<Revision>,
+        created_at_ms: UtcMillis,
+    },
+    /// `goals.clarification_count < 3`, the next ordinal 1..3 in
+    /// `clarification_requests`, and the count increment commit atomically.
+    /// Same `ask_key` + same question digest resumes without incrementing;
+    /// the same key with a different question is a conflict.
+    ReserveClarification {
+        clarification_id: ClarificationId,
+        goal_id: GoalId,
+        ordinal: u8,
+        ask_key: SafeCode,
+        question_digest: Sha256Digest,
+        question: super::primitives::SafeText,
+        outbox_ref: Option<OutboxId>,
+        goal_expected_revision: Option<Revision>,
+        created_at_ms: UtcMillis,
+    },
+    /// One diagnosis retry per attempt, reserved with the attempt retry-count
+    /// increment, only while `retry_count < 2`.
+    ReserveDiagnosisRetry {
+        episode_key: SafeId,
+        attempt_id: AttemptId,
+        stalled_progress_sequence: u64,
+        diagnosis_retry_effect: SafeId,
+        attempt_expected_revision: Option<Revision>,
+        created_at_ms: UtcMillis,
+    },
+    /// Outbox delivery state machine. `INSERT OR REPLACE`-style resurrection
+    /// is impossible here: `Acknowledged` has no outgoing transition and the
+    /// insert path never re-pends an acknowledged intent.
+    TransitionOutbox {
+        from: OutboxState,
+        to: OutboxState,
+        observed_at_ms: UtcMillis,
+    },
+    /// Records the machine-observed session id once; a different id cannot
+    /// overwrite the observed one.
+    AttachSessionId {
+        session_id: SessionId,
+        observed_at_ms: UtcMillis,
+    },
+    /// Lease reservation/lifecycle. A lease is retained (`RecoveryHeld`) when
+    /// its outcome is uncertain; there is no delete operation.
+    InsertLease {
+        lease: LeaseRecord,
+    },
+    TransitionLease {
+        from: LeaseState,
+        to: LeaseState,
+    },
+    InsertTask {
+        task_id: TaskId,
+        goal_id: Option<GoalId>,
+        state: TaskState,
+    },
+    InsertAnchor {
+        anchor_id: AnchorId,
+        goal_id: GoalId,
+        anchor_sha: GitSha,
+        state: SafeCode,
+    },
+    InsertGateArtefact {
+        artefact_id: GateArtefactId,
+        gate: u8,
+        revision: Revision,
+        digest: Sha256Digest,
+    },
+    /// Producer for the v2 `dispatches.admission_id` FK. An admission is
+    /// recorded before the launch intent that references it.
+    InsertInvocationAdmission {
+        admission_id: AdmissionId,
+        attempt_id: AttemptId,
+        manifest_id: ManifestId,
+        canary_id: CanaryId,
+        created_at_ms: UtcMillis,
+    },
+    /// Immutable capability manifest; a fingerprint change issues a new
+    /// manifest, never an edit of an existing row.
+    InsertCapabilityManifest {
+        manifest: CapabilityManifest,
+    },
+    InsertCanaryResult {
+        canary_id: CanaryId,
+        adapter_id: AdapterId,
+        record: CanaryRecord,
+        created_at_ms: UtcMillis,
+    },
+    InsertUsageStep {
+        step: UsageStep,
+        usage_step_id: SafeId,
+    },
+    /// Opaque readiness-certificate reference. The D27 13-check DTO is #32's
+    /// scope; this row carries only the handle, fingerprint and verdict.
+    InsertReadinessCertificate {
+        certificate_id: CertificateId,
+        input_fingerprint: FingerprintDigest,
+        current: bool,
+        reason: Option<CertificateInvalidReason>,
+        created_at_ms: UtcMillis,
+    },
+    InsertAdapterStore {
+        store_id: SafeId,
+        attempt_id: AttemptId,
+        absolute_identity: WindowsAbsolutePath,
+        session_id: Option<SessionId>,
+        export_state: SafeCode,
+        updated_at_ms: UtcMillis,
+    },
+    /// Attention rows are deduplicated by their stable open key; a duplicate
+    /// insert returns the existing row instead of creating a second finding.
+    InsertAttention {
+        attention_id: super::primitives::AttentionId,
+        object_kind: SafeCode,
+        object_id: SafeId,
+        reason: SafeCode,
+        dedupe_key: SafeCode,
+        created_at_ms: UtcMillis,
+    },
+    ResolveAttention {
+        resolved_at_ms: UtcMillis,
+    },
+    /// Criterion definitions and their coverage edges. Drift reports (A.1.4)
+    /// are computed from these durable rows; a finding never rewrites them.
+    InsertCriterion {
+        criterion_id: CriterionId,
+        text: super::primitives::SafeText,
+    },
+    /// Current-anchor membership: the anchor's criterion set.
+    BindAnchorCriterion {
+        anchor_id: AnchorId,
+        criterion_id: CriterionId,
+    },
+    /// Task-to-criterion edge. This is the direct coverage edge; enabling
+    /// paths are planned work and never count as coverage here.
+    BindTaskCriterion {
+        task_id: TaskId,
+        criterion_id: CriterionId,
+    },
+    /// Scope-tagged criterion edge for every other active object type.
+    BindObjectCriterion {
+        object_kind: SafeCode,
+        object_id: SafeId,
+        criterion_id: CriterionId,
+        goal_id: GoalId,
+        anchor_id: AnchorId,
+    },
+    /// Check result with its exact scope. `valid` is the invalidation-audited
+    /// flag: NOT RUN is never recorded as a PASS.
+    InsertCheckResult {
+        check_result_id: super::primitives::CheckResultId,
+        check_manifest_id: Option<super::primitives::CheckManifestId>,
+        goal_id: GoalId,
+        anchor_id: AnchorId,
+        criterion_id: CriterionId,
+        candidate_sha: GitSha,
+        status: super::status::EvidenceState,
+        valid: bool,
+        created_at_ms: UtcMillis,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +474,17 @@ pub enum StateQuery {
     OutboxView {
         outbox_id: OutboxId,
     },
+    // -- Track 1 additive reads (R1/R6). `RecoveryView` stays frozen.
+    OrphanReport {
+        task_id: Option<TaskId>,
+    },
+    BlindSpotReport {
+        anchor_id: Option<AnchorId>,
+    },
+    AttentionView,
+    LeaseView {
+        lease_id: LeaseId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,6 +496,94 @@ pub enum StateReply {
     AuditHead(AuditHead),
     ReadinessCertificate(super::certificate::CertificateVerdict),
     OutboxView(OutboxView),
+    OrphanReport(OrphanReport),
+    BlindSpotReport(BlindSpotReport),
+    AttentionView(AttentionView),
+    LeaseView(LeaseView),
+}
+
+/// One typed drift finding. `attention_key` is stable for the same finding so
+/// it can be used as an attention dedupe key without rewriting the anchor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriftFinding {
+    pub kind: DriftKind,
+    pub object_kind: DriftObjectKind,
+    pub object_id: SafeId,
+    pub criterion_id: Option<CriterionId>,
+    pub attention_key: SafeCode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DriftKind {
+    /// A row points at a missing parent/link (`orphan` SQL).
+    Orphan,
+    /// An active object has no `object_criteria` row for a required criterion.
+    MissingObjectCriterion,
+    /// An `object_criteria` row links a criterion the object does not declare.
+    MismatchedObjectCriterion,
+    /// A current anchor criterion has no valid PASS and no open covering work.
+    BlindSpot,
+    /// A lease whose outcome is uncertain is retained, never dropped.
+    UncertainLease,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DriftObjectKind {
+    Goal,
+    Anchor,
+    Task,
+    Attempt,
+    Dispatch,
+    Lease,
+    Evidence,
+    CheckResult,
+    Review,
+    AdapterStore,
+    Attention,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphanReport {
+    pub findings: Vec<DriftFinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlindSpotReport {
+    pub findings: Vec<DriftFinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttentionRecord {
+    pub attention_id: super::primitives::AttentionId,
+    pub object_kind: SafeCode,
+    pub object_id: SafeId,
+    pub reason: SafeCode,
+    pub dedupe_key: SafeCode,
+    pub state: AttentionState,
+    pub created_at_ms: UtcMillis,
+    pub resolved_at_ms: Option<UtcMillis>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttentionState {
+    Open,
+    Resolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttentionView {
+    pub rows: Vec<AttentionRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseView {
+    pub lease_id: LeaseId,
+    pub attempt_id: AttemptId,
+    pub kind: LeaseKind,
+    pub scope: LeaseScope,
+    pub generation: DaemonGeneration,
+    pub fence: Fence,
+    pub state: LeaseState,
 }
 
 /// Typed records mirroring the designed tables — never free-form rows.
