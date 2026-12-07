@@ -24,3 +24,4 @@ windows.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+vestry-testkit = { path = "../vestry-testkit" }
