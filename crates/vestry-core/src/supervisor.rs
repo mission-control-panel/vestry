@@ -8,15 +8,15 @@ use crate::contracts::adapter::EnvironmentAllowlist;
 #[cfg(test)]
 use crate::contracts::pin::AdapterVersion;
 #[cfg(test)]
+use crate::contracts::primitives::{
+    AttemptId, CreationFiletime, DaemonGeneration, DispatchId, EvidenceId, Hash32, JobGeneration,
+    RedactionVersion, Sha256Digest, UtcMillis, WindowsAbsolutePath,
+};
+#[cfg(test)]
 use crate::contracts::process::{
     OwnedProcess, OwnedProcessSpawner, OwnedSpawnSpec, ProcessError, ProcessIdentity,
     ProofLimitation, RecoveryReason, RootExit, TerminationProof, TerminationProofEvidence,
     TerminationStatus, Win32Operation,
-};
-#[cfg(test)]
-use crate::contracts::primitives::{
-    AttemptId, CreationFiletime, DaemonGeneration, DispatchId, EvidenceId, Hash32, JobGeneration,
-    RedactionVersion, Sha256Digest, UtcMillis, WindowsAbsolutePath,
 };
 
 #[cfg(test)]
@@ -35,12 +35,19 @@ fn spec_fixture() -> OwnedSpawnSpec {
         daemon_generation: DaemonGeneration(1),
         job_generation: JobGeneration(1),
         executable: crate::contracts::process::ExecutableRef {
-            path: WindowsAbsolutePath::new("C:\\Windows\\System32\\cmd.exe")
-                .expect("fixture"),
-            digest: Sha256Digest { bytes: Hash32::ZERO },
+            path: WindowsAbsolutePath::new("C:\\Windows\\System32\\cmd.exe").expect("fixture"),
+            digest: Sha256Digest {
+                bytes: Hash32::ZERO,
+            },
             version: Some(AdapterVersion::new("v0.0.0-test").expect("fixture")),
         },
-        arguments: vec!["/c".into(), "ping".into(), "-n".into(), "30".into(), "127.0.0.1".into()],
+        arguments: vec![
+            "/c".into(),
+            "ping".into(),
+            "-n".into(),
+            "30".into(),
+            "127.0.0.1".into(),
+        ],
         working_directory: WindowsAbsolutePath::new("C:\\Windows\\System32").expect("fixture"),
         environment: EnvironmentAllowlist::empty(),
         stdio: crate::contracts::process::StdioPlan {
@@ -110,10 +117,7 @@ impl OwnedProcessSpawner for FakeSpawner {
         _spec: OwnedSpawnSpec,
     ) -> crate::contracts::primitives::BoxFuture<'_, Result<Box<dyn OwnedProcess>, ProcessError>>
     {
-        Box::pin(async {
-            Ok(Box::new(FakeOwnedProcess::new())
-                as Box<dyn OwnedProcess>)
-        })
+        Box::pin(async { Ok(Box::new(FakeOwnedProcess::new()) as Box<dyn OwnedProcess>) })
     }
 }
 
@@ -139,7 +143,9 @@ impl OwnedProcess for FakeOwnedProcess {
         Ok(Box::new(tokio::io::empty()))
     }
 
-    fn wait_root(&mut self) -> crate::contracts::primitives::BoxFuture<'_, Result<RootExit, ProcessError>> {
+    fn wait_root(
+        &mut self,
+    ) -> crate::contracts::primitives::BoxFuture<'_, Result<RootExit, ProcessError>> {
         Box::pin(async {
             Ok(RootExit {
                 identity: self.identity,
@@ -151,8 +157,10 @@ impl OwnedProcess for FakeOwnedProcess {
 
     fn enumerate(
         &self,
-    ) -> crate::contracts::primitives::BoxFuture<'_, Result<crate::contracts::process::ProcessEnumeration, ProcessError>>
-    {
+    ) -> crate::contracts::primitives::BoxFuture<
+        '_,
+        Result<crate::contracts::process::ProcessEnumeration, ProcessError>,
+    > {
         Box::pin(async {
             Ok(crate::contracts::process::ProcessEnumeration {
                 observed_at_ms: UtcMillis(0),
@@ -166,8 +174,7 @@ impl OwnedProcess for FakeOwnedProcess {
     fn terminate_owned(
         &mut self,
         _deadline: std::time::Duration,
-    ) -> crate::contracts::primitives::BoxFuture<'_, Result<TerminationProof, ProcessError>>
-    {
+    ) -> crate::contracts::primitives::BoxFuture<'_, Result<TerminationProof, ProcessError>> {
         Box::pin(async { Ok(proof_fixture()) })
     }
 
@@ -196,7 +203,10 @@ mod fake_owned_process_contract {
     fn identity_returns_pid_plus_creation_filetime() {
         let proc = FakeOwnedProcess::new();
         assert_eq!(proc.identity().pid, 1234);
-        assert_eq!(proc.identity().creation_filetime, CreationFiletime(0x01D7F000_00000000));
+        assert_eq!(
+            proc.identity().creation_filetime,
+            CreationFiletime(0x01D7F000_00000000)
+        );
         assert_eq!(proc.job_generation(), JobGeneration(1));
     }
 
@@ -327,21 +337,30 @@ mod fake_owned_process_contract {
         // that can be used to query identity, wait, enumerate, and terminate.
         let spawner = crate::platform::windows::WindowsOwnedProcessSpawner;
         let fut = spawner.spawn(spec_fixture());
-        let mut proc = test_runtime().block_on(fut).expect("real spawner must spawn a process");
+        let mut proc = test_runtime()
+            .block_on(fut)
+            .expect("real spawner must spawn a process");
 
         // Verify identity is populated with PID and creation filetime
         let id = proc.identity().clone();
         assert_ne!(id.pid, 0, "PID must be non-zero");
-        assert_ne!(id.creation_filetime.0, 0, "creation filetime must be non-zero");
+        assert_ne!(
+            id.creation_filetime.0, 0,
+            "creation filetime must be non-zero"
+        );
 
         // enumerate must return the process in the job (BEFORE it exits)
-        let enum_result = test_runtime().block_on(proc.enumerate()).expect("enumerate must succeed");
+        let enum_result = test_runtime()
+            .block_on(proc.enumerate())
+            .expect("enumerate must succeed");
         assert_eq!(enum_result.active_processes, 1);
         assert_eq!(enum_result.identities.len(), 1);
         assert_eq!(enum_result.identities[0].pid, id.pid);
 
         // wait_root must return RootExit with the identity and exit code
-        let exit = test_runtime().block_on(proc.wait_root()).expect("wait_root must succeed");
+        let exit = test_runtime()
+            .block_on(proc.wait_root())
+            .expect("wait_root must succeed");
         assert_eq!(exit.identity.pid, id.pid);
         assert!(exit.exit_code.is_some(), "exit code must be present");
 
@@ -357,10 +376,13 @@ mod fake_owned_process_contract {
         };
         let e2 = ProcessError::KillOnCloseNotSet;
         // `ProcessError` has no `PartialEq`; distinguish by variant shape.
-        assert!(matches!(e1, ProcessError::Win32 {
-            operation: Win32Operation::CreateJob,
-            code: 5,
-        }));
+        assert!(matches!(
+            e1,
+            ProcessError::Win32 {
+                operation: Win32Operation::CreateJob,
+                code: 5,
+            }
+        ));
         assert!(matches!(e2, ProcessError::KillOnCloseNotSet));
     }
 }

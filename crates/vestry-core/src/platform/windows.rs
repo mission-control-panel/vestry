@@ -15,11 +15,11 @@
 //! attempt to take a `Piped` handle returns `ProcessError::StdioAlreadyTaken`
 //! (fail‑closed).
 
-use crate::contracts::process::{
-    BoxFuture, OwnedProcess, OwnedProcessSpawner, OwnedSpawnSpec, ProcessError,
-    ProcessIdentity, RootExit, StdioMode, Win32Operation, EnumerationLimit,
-};
 use crate::contracts::primitives::{CreationFiletime, UtcMillis};
+use crate::contracts::process::{
+    BoxFuture, EnumerationLimit, OwnedProcess, OwnedProcessSpawner, OwnedSpawnSpec, ProcessError,
+    ProcessIdentity, RootExit, StdioMode, Win32Operation,
+};
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
 use std::time::{Duration, SystemTime};
@@ -33,11 +33,11 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetProcessTimes, InitializeProcThreadAttributeList,
-    OpenProcess, ResumeThread, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    STARTUPINFOEXW,
+    CreateProcessW, DeleteProcThreadAttributeList, GetProcessTimes,
+    InitializeProcThreadAttributeList, OpenProcess, ResumeThread, UpdateProcThreadAttribute,
+    WaitForSingleObject, CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTUPINFOEXW,
 };
 
 /// Maximum member processes enumerated in one query.
@@ -60,7 +60,9 @@ unsafe impl Sync for OwnedHandle {}
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         // SAFETY: the handle is owned by this guard and closed exactly once.
-        unsafe { let _ = CloseHandle(self.0); }
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
     }
 }
 
@@ -102,8 +104,12 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
     ) -> BoxFuture<'_, Result<Box<dyn OwnedProcess>, ProcessError>> {
         Box::pin(async move {
             // 1. Create an unnamed, non‑inheritable Job object.
-            let job_handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
-                .map_err(|e| ProcessError::Win32 { operation: Win32Operation::CreateJob, code: e.code().0 as u32 })?;
+            let job_handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(|e| {
+                ProcessError::Win32 {
+                    operation: Win32Operation::CreateJob,
+                    code: e.code().0 as u32,
+                }
+            })?;
             let job = OwnedHandle(job_handle);
 
             // 2. Set KILL_ON_JOB_CLOSE flag.
@@ -118,7 +124,10 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
                     size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
                 )
             }
-            .map_err(|e| ProcessError::Win32 { operation: Win32Operation::SetJobInformation, code: e.code().0 as u32 })?;
+            .map_err(|e| ProcessError::Win32 {
+                operation: Win32Operation::SetJobInformation,
+                code: e.code().0 as u32,
+            })?;
 
             // Verify the flag was set.
             let mut query = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -131,8 +140,13 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
                     None,
                 )
             }
-            .map_err(|e| ProcessError::Win32 { operation: Win32Operation::SetJobInformation, code: e.code().0 as u32 })?;
-            if (query.BasicLimitInformation.LimitFlags.0 & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.0) != JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.0 {
+            .map_err(|e| ProcessError::Win32 {
+                operation: Win32Operation::SetJobInformation,
+                code: e.code().0 as u32,
+            })?;
+            if (query.BasicLimitInformation.LimitFlags.0 & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.0)
+                != JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.0
+            {
                 return Err(ProcessError::KillOnCloseNotSet);
             }
 
@@ -142,7 +156,10 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
             // fail with ERROR_INSUFFICIENT_BUFFER and set `size`.
             let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut attr_size) };
             if attr_size == 0 {
-                return Err(ProcessError::Win32 { operation: Win32Operation::UpdateProcThreadAttribute, code: 0 });
+                return Err(ProcessError::Win32 {
+                    operation: Win32Operation::UpdateProcThreadAttribute,
+                    code: 0,
+                });
             }
             // The list stores internal pointers, so its storage must be suitably
             // aligned. Vec<u128> guarantees 16-byte alignment.
@@ -152,7 +169,10 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
             // SAFETY: storage is at least `attr_size` bytes and the list is initialised
             // exactly once with one attribute.
             unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &mut attr_size) }
-                .map_err(|e| ProcessError::Win32 { operation: Win32Operation::UpdateProcThreadAttribute, code: e.code().0 as u32 })?;
+                .map_err(|e| ProcessError::Win32 {
+                    operation: Win32Operation::UpdateProcThreadAttribute,
+                    code: e.code().0 as u32,
+                })?;
 
             // Attach the Job handle.
             // SAFETY: the list is initialised; `job.0` is a live HANDLE
@@ -168,7 +188,10 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
                     None,
                 )
             }
-            .map_err(|e| ProcessError::Win32 { operation: Win32Operation::UpdateProcThreadAttribute, code: e.code().0 as u32 })?;
+            .map_err(|e| ProcessError::Win32 {
+                operation: Win32Operation::UpdateProcThreadAttribute,
+                code: e.code().0 as u32,
+            })?;
 
             // 4. Build command line (simple concatenation; quoting omitted for brevity).
             let mut cmd = spec.executable.path.as_str().to_owned();
@@ -204,7 +227,10 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
                     &mut proc_info,
                 )
             }
-            .map_err(|e| ProcessError::Win32 { operation: Win32Operation::CreateProcess, code: e.code().0 as u32 })?;
+            .map_err(|e| ProcessError::Win32 {
+                operation: Win32Operation::CreateProcess,
+                code: e.code().0 as u32,
+            })?;
 
             // 7. Capture creation time while suspended.
             let mut creation = FILETIME::default();
@@ -232,19 +258,24 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
             // SAFETY: the thread handle is live and was created suspended.
             let previous = unsafe { ResumeThread(proc_info.hThread) };
             if previous == u32::MAX {
-                return Err(ProcessError::ResumeFailed { code: Error::from_thread().code().0 as u32 });
+                return Err(ProcessError::ResumeFailed {
+                    code: Error::from_thread().code().0 as u32,
+                });
             }
 
             // 9. Return the owned process wrapper.
             Ok(Box::new(WindowsOwnedProcess {
                 job,
                 process: OwnedHandle(proc_info.hProcess),
-                thread: OwnedHandle(proc_info.hThread),
+                _thread: OwnedHandle(proc_info.hThread),
                 identity,
                 spec,
                 stdout_taken: false,
                 stderr_taken: false,
-                attr_guard: AttributeListGuard { storage, list: OwnedAttributeList(list) },
+                _attr_guard: AttributeListGuard {
+                    storage,
+                    list: OwnedAttributeList(list),
+                },
             }) as Box<dyn OwnedProcess>)
         })
     }
@@ -257,12 +288,12 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
 struct WindowsOwnedProcess {
     job: OwnedHandle,
     process: OwnedHandle,
-    thread: OwnedHandle,
+    _thread: OwnedHandle,
     identity: ProcessIdentity,
     spec: OwnedSpawnSpec,
     stdout_taken: bool,
     stderr_taken: bool,
-    attr_guard: AttributeListGuard,
+    _attr_guard: AttributeListGuard,
 }
 
 impl OwnedProcess for WindowsOwnedProcess {
@@ -315,23 +346,32 @@ impl OwnedProcess for WindowsOwnedProcess {
             }
             // Retrieve exit code.
             let mut exit_code = 0u32;
-            let ok = unsafe { windows::Win32::System::Threading::GetExitCodeProcess(self.process.0, &mut exit_code) };
+            let ok = unsafe {
+                windows::Win32::System::Threading::GetExitCodeProcess(
+                    self.process.0,
+                    &mut exit_code,
+                )
+            };
             if ok.is_err() {
                 return Err(ProcessError::WaitFailed);
             }
             let exit = RootExit {
-                identity: self.identity.clone(),
+                identity: self.identity,
                 exit_code: Some(exit_code),
-                observed_at_ms: UtcMillis(SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis() as i64),
+                observed_at_ms: UtcMillis(
+                    SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis() as i64,
+                ),
             };
             Ok(exit)
         })
     }
 
-    fn enumerate(&self) -> BoxFuture<'_, Result<crate::contracts::process::ProcessEnumeration, ProcessError>> {
+    fn enumerate(
+        &self,
+    ) -> BoxFuture<'_, Result<crate::contracts::process::ProcessEnumeration, ProcessError>> {
         Box::pin(async move {
             // Query the list of process IDs in the job.
             // JOBOBJECT_BASIC_PROCESS_ID_LIST is variable length: two u32 counters
@@ -353,7 +393,9 @@ impl OwnedProcess for WindowsOwnedProcess {
                 )
             }
             .map_err(|e| ProcessError::EnumerationFailed {
-                reason: EnumerationLimit::QueryFailed { code: e.code().0 as u32 },
+                reason: EnumerationLimit::QueryFailed {
+                    code: e.code().0 as u32,
+                },
             })?;
             // SAFETY: the API filled the header region of the live buffer above.
             let count = unsafe { (*header).NumberOfProcessIdsInList as usize };
@@ -378,7 +420,10 @@ impl OwnedProcess for WindowsOwnedProcess {
             for pid in pids {
                 // SAFETY: OpenProcess returns an owned handle on success.
                 let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
-                    .map_err(|e| ProcessError::Win32 { operation: Win32Operation::QueryJobInformation, code: e.code().0 as u32 })?;
+                    .map_err(|e| ProcessError::Win32 {
+                        operation: Win32Operation::QueryJobInformation,
+                        code: e.code().0 as u32,
+                    })?;
                 let handle = OwnedHandle(handle);
                 let mut creation = FILETIME::default();
                 let mut exit_time = FILETIME::default();
@@ -396,7 +441,10 @@ impl OwnedProcess for WindowsOwnedProcess {
                 }
                 .map_err(|_| ProcessError::IdentityUnavailable)?;
                 let ft = ((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64;
-                identities.push(ProcessIdentity { pid, creation_filetime: CreationFiletime(ft) });
+                identities.push(ProcessIdentity {
+                    pid,
+                    creation_filetime: CreationFiletime(ft),
+                });
             }
 
             // Accounting (active processes)
@@ -411,13 +459,18 @@ impl OwnedProcess for WindowsOwnedProcess {
                     None,
                 )
             }
-            .map_err(|e| ProcessError::Win32 { operation: Win32Operation::QueryJobInformation, code: e.code().0 as u32 })?;
+            .map_err(|e| ProcessError::Win32 {
+                operation: Win32Operation::QueryJobInformation,
+                code: e.code().0 as u32,
+            })?;
             let active = info.ActiveProcesses;
             let mut enumeration = crate::contracts::process::ProcessEnumeration {
-                observed_at_ms: UtcMillis(SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis() as i64),
+                observed_at_ms: UtcMillis(
+                    SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis() as i64,
+                ),
                 identities,
                 active_processes: active,
                 completeness: crate::contracts::process::EnumerationCompleteness::Complete,
@@ -434,8 +487,10 @@ impl OwnedProcess for WindowsOwnedProcess {
         Box::pin(async move {
             // Issue termination.
             // SAFETY: the Job handle is live; the exit code is arbitrary.
-            unsafe { TerminateJobObject(self.job.0, 1) }
-                .map_err(|e| ProcessError::Win32 { operation: Win32Operation::TerminateJob, code: e.code().0 as u32 })?;
+            unsafe { TerminateJobObject(self.job.0, 1) }.map_err(|e| ProcessError::Win32 {
+                operation: Win32Operation::TerminateJob,
+                code: e.code().0 as u32,
+            })?;
 
             // Wait for job to empty (up to deadline)
             let start = std::time::Instant::now();
@@ -456,14 +511,18 @@ impl OwnedProcess for WindowsOwnedProcess {
             Ok(crate::contracts::process::TerminationProof {
                 dispatch_id: self.spec.dispatch_id.clone(),
                 job_generation: self.spec.job_generation,
-                root: self.identity.clone(),
+                root: self.identity,
                 root_signalled: true,
                 enumeration: final_enumeration,
-                observer: crate::contracts::process::ObserverIdentity::Supervisor { generation: self.spec.daemon_generation },
-                observed_at_ms: UtcMillis(SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis() as i64),
+                observer: crate::contracts::process::ObserverIdentity::Supervisor {
+                    generation: self.spec.daemon_generation,
+                },
+                observed_at_ms: UtcMillis(
+                    SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis() as i64,
+                ),
                 limitations: vec![],
             })
         })
