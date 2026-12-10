@@ -24,7 +24,7 @@ use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
 use std::time::{Duration, SystemTime};
 use tokio::io::empty;
-use windows::core::{Error, PCWSTR, PWSTR};
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::JobObjects::{
     CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
@@ -278,8 +278,8 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
             })?;
 
             // Fix handle leak: wrap handles immediately
-            let mut process_handle = OwnedHandle(proc_info.hProcess);
-            let mut thread_handle = OwnedHandle(proc_info.hThread);
+            let process_handle = OwnedHandle(proc_info.hProcess);
+            let thread_handle = OwnedHandle(proc_info.hThread);
 
             // 7. Capture creation time while suspended.
             let mut creation = FILETIME::default();
