@@ -309,9 +309,7 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
             let previous = unsafe { ResumeThread(thread_handle.0) };
             if previous == u32::MAX {
                 let err = unsafe { GetLastError() };
-                return Err(ProcessError::ResumeFailed {
-                    code: err.0 as u32,
-                });
+                return Err(ProcessError::ResumeFailed { code: err.0 as u32 });
             }
 
             // 9. Return the owned process wrapper.
