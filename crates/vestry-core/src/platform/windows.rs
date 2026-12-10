@@ -57,12 +57,20 @@ struct OwnedHandle(HANDLE);
 unsafe impl Send for OwnedHandle {}
 unsafe impl Sync for OwnedHandle {}
 
+impl OwnedHandle {
+    fn close(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+            self.0 = HANDLE::default();
+        }
+    }
+}
+
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
-        // SAFETY: the handle is owned by this guard and closed exactly once.
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
+        self.close();
     }
 }
 
@@ -193,11 +201,48 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
                 code: e.code().0 as u32,
             })?;
 
-            // 4. Build command line (simple concatenation; quoting omitted for brevity).
-            let mut cmd = spec.executable.path.as_str().to_owned();
+            // 4. Build command line with proper Windows quoting (CommandLineToArgvW rules).
+            fn quote_arg(arg: &str) -> String {
+                if arg.is_empty() {
+                    return String::from("\"\"");
+                }
+                let needs_quote = arg.chars().any(|c| c.is_whitespace()) || arg.contains('"');
+                if !needs_quote {
+                    return arg.to_owned();
+                }
+                let mut result = String::with_capacity(arg.len() + 2);
+                result.push('"');
+                let mut backslashes = 0usize;
+                for c in arg.chars() {
+                    match c {
+                        '\\' => {
+                            backslashes += 1;
+                            result.push('\\');
+                        }
+                        '"' => {
+                            for _ in 0..backslashes + 1 {
+                                result.push('\\');
+                            }
+                            result.push('"');
+                            backslashes = 0;
+                        }
+                        _ => {
+                            backslashes = 0;
+                            result.push(c);
+                        }
+                    }
+                }
+                for _ in 0..backslashes {
+                    result.push('\\');
+                }
+                result.push('"');
+                result
+            }
+
+            let mut cmd = quote_arg(spec.executable.path.as_str());
             for arg in &spec.arguments {
                 cmd.push(' ');
-                cmd.push_str(arg);
+                cmd.push_str(&quote_arg(arg));
             }
             // Convert to UTF‑16 NUL‑terminated.
             let mut cmd_w: Vec<u16> = cmd.encode_utf16().collect();
@@ -232,6 +277,10 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
                 code: e.code().0 as u32,
             })?;
 
+            // Fix handle leak: wrap handles immediately
+            let mut process_handle = OwnedHandle(proc_info.hProcess);
+            let mut thread_handle = OwnedHandle(proc_info.hThread);
+
             // 7. Capture creation time while suspended.
             let mut creation = FILETIME::default();
             let mut exit_time = FILETIME::default();
@@ -240,7 +289,7 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
             // SAFETY: the handle is live with query access; four FILETIME out-pointers.
             unsafe {
                 GetProcessTimes(
-                    proc_info.hProcess,
+                    process_handle.0,
                     &mut creation,
                     &mut exit_time,
                     &mut kernel_time,
@@ -255,19 +304,21 @@ impl OwnedProcessSpawner for WindowsOwnedProcessSpawner {
             };
 
             // 8. Resume the primary thread exactly once.
-            // SAFETY: the thread handle is live and was created suspended.
-            let previous = unsafe { ResumeThread(proc_info.hThread) };
+            // Fix: Capture GetLastError
+            use windows::Win32::Foundation::GetLastError;
+            let previous = unsafe { ResumeThread(thread_handle.0) };
             if previous == u32::MAX {
+                let err = unsafe { GetLastError() };
                 return Err(ProcessError::ResumeFailed {
-                    code: Error::from_thread().code().0 as u32,
+                    code: err.0 as u32,
                 });
             }
 
             // 9. Return the owned process wrapper.
             Ok(Box::new(WindowsOwnedProcess {
                 job,
-                process: OwnedHandle(proc_info.hProcess),
-                _thread: OwnedHandle(proc_info.hThread),
+                process: process_handle,
+                _thread: thread_handle,
                 identity,
                 spec,
                 stdout_taken: false,
