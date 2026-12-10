@@ -342,7 +342,7 @@ mod fake_owned_process_contract {
             .expect("real spawner must spawn a process");
 
         // Verify identity is populated with PID and creation filetime
-        let id = proc.identity().clone();
+        let id = *proc.identity();
         assert_ne!(id.pid, 0, "PID must be non-zero");
         assert_ne!(
             id.creation_filetime.0, 0,
