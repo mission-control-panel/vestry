@@ -32,6 +32,8 @@ thiserror = "2"
 tracing = "0.1"
 # Stable identifiers for durable records (LLD §3).
 uuid = { version = "1", features = ["v4"] }
+# Date/time handling for timestamps (LLD §9).
+chrono = { version = "0.4", features = ["serde"] }
 # Win32 process, Job object and security bindings (LLD §8.4; T41 §4.4).
 windows = { version = "0.62", features = [
     "Win32_Foundation",
