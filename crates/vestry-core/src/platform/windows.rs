@@ -357,6 +357,10 @@ impl OwnedProcess for WindowsOwnedProcess {
     fn take_stdout(
         &mut self,
     ) -> Result<Box<dyn tokio::io::AsyncRead + Send + Unpin>, ProcessError> {
+        // Deliberate fail-closed: the Piped arm never hands out a reader —
+        // pipe capture is not yet implemented, and returning a handle to an
+        // unreadable pipe would silently drop output, so `StdioAlreadyTaken`
+        // is the correct refusal until that capability lands.
         match self.spec.stdio.stdout {
             StdioMode::Null => {
                 if self.stdout_taken {
@@ -373,6 +377,7 @@ impl OwnedProcess for WindowsOwnedProcess {
     fn take_stderr(
         &mut self,
     ) -> Result<Box<dyn tokio::io::AsyncRead + Send + Unpin>, ProcessError> {
+        // Same deliberate fail-closed Piped refusal as `take_stdout`.
         match self.spec.stdio.stderr {
             StdioMode::Null => {
                 if self.stderr_taken {

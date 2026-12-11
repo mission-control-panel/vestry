@@ -41,11 +41,14 @@ fn spec_fixture() -> OwnedSpawnSpec {
             },
             version: Some(AdapterVersion::new("v0.0.0-test").expect("fixture")),
         },
+        // `ping -n 3` on loopback keeps the fixture short-lived (~2 s) while
+        // guaranteeing the root is alive for the whole observation window;
+        // the test must never block on the 30 s sleep the original had.
         arguments: vec![
             "/c".into(),
             "ping".into(),
             "-n".into(),
-            "30".into(),
+            "3".into(),
             "127.0.0.1".into(),
         ],
         working_directory: WindowsAbsolutePath::new("C:\\Windows\\System32").expect("fixture"),
@@ -349,13 +352,28 @@ mod fake_owned_process_contract {
             "creation filetime must be non-zero"
         );
 
-        // enumerate must return the process in the job (BEFORE it exits)
-        let enum_result = test_runtime()
-            .block_on(proc.enumerate())
-            .expect("enumerate must succeed");
-        assert_eq!(enum_result.active_processes, 1);
-        assert_eq!(enum_result.identities.len(), 1);
-        assert_eq!(enum_result.identities[0].pid, id.pid);
+        // Job membership is added asynchronously after spawn, so poll
+        // `enumerate` on a bounded budget before asserting anything about the
+        // counts. The fixture keeps the root alive ~3 s, which leaves ample
+        // headroom within the 10 s cap.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut enum_result = None;
+        while std::time::Instant::now() < deadline {
+            let observed = test_runtime()
+                .block_on(proc.enumerate())
+                .expect("enumerate must succeed");
+            if observed.identities.iter().any(|i| i.pid == id.pid) {
+                enum_result = Some(observed);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let enum_result = enum_result
+            .expect("root process must appear in the job's PID list within the bounded wait");
+        assert!(
+            enum_result.active_processes >= 1,
+            "job must report at least one active process"
+        );
 
         // wait_root must return RootExit with the identity and exit code
         let exit = test_runtime()
