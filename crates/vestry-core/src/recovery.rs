@@ -41,11 +41,11 @@ pub async fn reconcile_after_kill(
     let proof = TerminationProof {
         dispatch_id,
         job_generation,
-        root: owned_process.identity().clone(),
+        root: *owned_process.identity(),
         root_signalled: true, // We know the process was terminated
         enumeration,
         observer: ObserverIdentity::Qualification {
-            process: owned_process.identity().clone(),
+            process: *owned_process.identity(),
             executable_digest: Sha256Digest::digest(&[]), // Empty digest placeholder
         },
         observed_at_ms: UtcMillis(chrono::Utc::now().timestamp_millis()),
