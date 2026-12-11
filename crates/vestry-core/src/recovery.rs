@@ -1,13 +1,11 @@
 //! Durable repair and restart reconciliation (LLD §3; T41 §6.2, risk R7).
 //! Track 2 owns this subtree. Stub only at S0.
 
-use crate::contracts::{
-    DispatchId, AttemptId, DaemonGeneration, JobGeneration,
-    Sha256Digest, UtcMillis,
-};
 use crate::contracts::process::{
-    OwnedProcess, TerminationProof, TerminationStatus, ObserverIdentity,
-    ProcessError,
+    ObserverIdentity, OwnedProcess, ProcessError, TerminationProof, TerminationStatus,
+};
+use crate::contracts::{
+    AttemptId, DaemonGeneration, DispatchId, JobGeneration, Sha256Digest, UtcMillis,
 };
 
 /// Reconciles the state after a supervised kill/restart operation.
