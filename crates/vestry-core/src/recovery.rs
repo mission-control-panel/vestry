@@ -2,16 +2,20 @@
 //! Track 2 owns this subtree. Stub only at S0.
 
 use crate::contracts::process::{
-    ObserverIdentity, OwnedProcess, ProcessError, TerminationProof, TerminationStatus,
+    OwnedProcess, ProcessError, ProofUnavailableReason, TerminationStatus,
 };
-use crate::contracts::{
-    AttemptId, DaemonGeneration, DispatchId, JobGeneration, Sha256Digest, UtcMillis,
-};
+use crate::contracts::{AttemptId, DaemonGeneration, DispatchId, JobGeneration};
 
 /// Reconciles the state after a supervised kill/restart operation.
 ///
 /// This function establishes whether the previously owned processes
 /// have been properly terminated and are no longer running.
+///
+/// The new-generation `owned_process` cannot observe the old job's
+/// root signal or enumerate its processes (the old Job handle is
+/// unavailable post-restart). The caller should have invoked
+/// `terminate_owned()` on the old process before spawning the new
+/// one to obtain a valid `TerminationProof`.
 ///
 /// # Arguments
 /// * `dispatch_id`: The dispatch identifier for the process
@@ -21,37 +25,28 @@ use crate::contracts::{
 /// * `job_generation`: The job generation after restart
 ///
 /// # Returns
-/// * `TerminationStatus::ConfirmedComplete` if the process is confirmed terminated
-/// * `TerminationStatus::RecoveryRequired` if reconciliation requires recovery
-/// * `TerminationStatus::Unavailable` if the proof is unavailable
+/// * `TerminationStatus::Unavailable` with `ProofUnavailableReason::PostRestart`
+///   because the old job's termination cannot be observed from the new handle.
 ///
 /// # Errors
 /// Returns a `ProcessError` if the reconciliation fails
 pub async fn reconcile_after_kill(
-    dispatch_id: DispatchId,
+    _dispatch_id: DispatchId,
     _attempt_id: AttemptId,
-    owned_process: &mut Box<dyn OwnedProcess>,
+    _owned_process: &mut Box<dyn OwnedProcess>,
     _daemon_generation: DaemonGeneration,
-    job_generation: JobGeneration,
+    _job_generation: JobGeneration,
 ) -> Result<TerminationStatus, ProcessError> {
-    // Step 1: Enumerate the current processes in the job
-    let enumeration = owned_process.enumerate().await?;
-
-    // Step 2: Build termination proof with qualification observer
-    let proof = TerminationProof {
-        dispatch_id,
-        job_generation,
-        root: *owned_process.identity(),
-        root_signalled: true, // We know the process was terminated
-        enumeration,
-        observer: ObserverIdentity::Qualification {
-            process: *owned_process.identity(),
-            executable_digest: Sha256Digest::digest(&[]), // Empty digest placeholder
-        },
-        observed_at_ms: UtcMillis(chrono::Utc::now().timestamp_millis()),
-        limitations: Vec::new(), // No limitations for now
-    };
-
-    // Step 3: Convert proof to termination status
-    Ok(TerminationStatus::from_proof(&proof))
+    // The new-generation owned_process cannot observe the old job's
+    // root signal (no wait_root/terminate_owned was called on it),
+    // cannot use the old executable's digest, and the old Job handle
+    // is unavailable post-restart. Per LLD §3 and HLD §5 line 94,
+    // a Qualification observer must never retain the Job handle.
+    //
+    // Return Unavailable with the PostRestart reason and the
+    // corresponding limitation so the proof reflects the real
+    // observation channel (or lack thereof).
+    Ok(TerminationStatus::Unavailable {
+        reason: ProofUnavailableReason::PostRestart,
+    })
 }
