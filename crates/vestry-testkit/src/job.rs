@@ -323,7 +323,7 @@ impl Job {
 
     fn process_ids_raw(&self) -> Result<Vec<u32>, Error> {
         // JOBOBJECT_BASIC_PROCESS_ID_LIST is variable length: two u32 counters
-        // followed by `NumberOfProcessIdsInList` usize PIDs starting at
+        // followed by `NumberOfProcessIdsInList` u32 PIDs starting at
         // `offset_of!(..., ProcessIdList)` (8 bytes in, not 16).
         let mut buffer: Vec<u64> = vec![0; 1 + MAX_JOB_PROCESSES];
         let capacity_bytes = (buffer.len() * size_of::<u64>()) as u32;
@@ -349,16 +349,18 @@ impl Job {
             ));
         }
         // SAFETY: PIDs begin at `offset_of!(ProcessIdList)` inside the same
-        // live buffer and `count` entries were written there.
-        Ok(unsafe {
+        // live buffer and `count` u32 PIDs were written there.
+        let pids: Vec<u32> = unsafe {
             let base = (header as *const u8)
                 .add(offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList))
-                as *const usize;
-            std::slice::from_raw_parts(base, count)
-                .iter()
-                .map(|id| *id as u32)
-                .collect()
-        })
+                as *const u32;
+            std::slice::from_raw_parts(base, count).to_vec()
+        };
+        // The kernel reports a 0 PID slot for members mid-transition
+        // (observed with `start /b /wait` trees, where accounting still
+        // counts them); `OpenProcess(0)` is always E_INVALIDARG, so drop
+        // those slots instead of failing the enumeration.
+        Ok(pids.into_iter().filter(|&pid| pid != 0).collect())
     }
 
     /// Reads basic accounting (`ActiveProcesses`, totals).
