@@ -41,15 +41,20 @@ fn spec_fixture() -> OwnedSpawnSpec {
             },
             version: Some(AdapterVersion::new("v0.0.0-test").expect("fixture")),
         },
-        // `ping -n 3` on loopback keeps the fixture short-lived (~2 s) while
-        // guaranteeing the root is alive for the whole observation window;
-        // the test must never block on the 30 s sleep the original had.
+        // `cmd /c powershell -NoProfile -Command "Start-Sleep -Seconds 2"`: a
+        // short-lived, network-free, console-free command that still spawns a
+        // child tree — `powershell.exe` runs as a child of `cmd.exe` and
+        // joins the job for ~2 s, so the enumeration test observes the
+        // expected two-member job set (root + child) instead of a single bare
+        // process. (The original `ping -n 30` was network-dependent and slow;
+        // `timeout /t` is a no-go — it needs a console and collides with the
+        // GNU/coreutils `timeout` on dev and CI hosts.)
         arguments: vec![
             "/c".into(),
-            "ping".into(),
-            "-n".into(),
-            "3".into(),
-            "127.0.0.1".into(),
+            "powershell".into(),
+            "-NoProfile".into(),
+            "-Command".into(),
+            "Start-Sleep -Seconds 2".into(),
         ],
         working_directory: WindowsAbsolutePath::new("C:\\Windows\\System32").expect("fixture"),
         environment: EnvironmentAllowlist::empty(),
@@ -352,27 +357,36 @@ mod fake_owned_process_contract {
             "creation filetime must be non-zero"
         );
 
-        // Job membership is added asynchronously after spawn, so poll
-        // `enumerate` on a bounded budget before asserting anything about the
-        // counts. The fixture keeps the root alive ~3 s, which leaves ample
-        // headroom within the 10 s cap.
+        // Job membership registers asynchronously after spawn, and the fixture
+        // `cmd /c powershell ... Start-Sleep 2` launches a child: `cmd.exe`
+        // (the root) and its `powershell` child BOTH join the job, so the
+        // expected member set has TWO active processes, not one. Poll
+        // `enumerate` on a bounded budget until that 2-member set is actually
+        // observed, then assert against it. The child is network-free,
+        // console-free, and self-limiting to ~2 s, leaving ample headroom
+        // inside the 10 s cap.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut enum_result = None;
         while std::time::Instant::now() < deadline {
             let observed = test_runtime()
                 .block_on(proc.enumerate())
                 .expect("enumerate must succeed");
-            if observed.identities.iter().any(|i| i.pid == id.pid) {
+            let root_present = observed.identities.iter().any(|i| i.pid == id.pid);
+            if root_present && observed.active_processes >= 2 {
                 enum_result = Some(observed);
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        let enum_result = enum_result
-            .expect("root process must appear in the job's PID list within the bounded wait");
-        assert!(
-            enum_result.active_processes >= 1,
-            "job must report at least one active process"
+        let enum_result = enum_result.expect(
+            "the expected 2-member job set (root + child) must be observed within the bounded wait",
+        );
+        // The root cmd.exe and its `powershell` child are both job members,
+        // so the member set we actually expect is two active processes — 1 was
+        // wrong.
+        assert_eq!(
+            enum_result.active_processes, 2,
+            "job must report the expected two active processes (root + child)"
         );
 
         // wait_root must return RootExit with the identity and exit code
