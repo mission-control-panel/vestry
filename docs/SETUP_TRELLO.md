@@ -1,9 +1,9 @@
 # Vestry Trello board runbook
 
-**Authority:** D42 (baseline revision 1.9) makes the Trello board **Vestry** the sole system of record for
+**Authority:** D42 (baseline revision 1.8) makes the Trello board **Vestry** the sole system of record for
 this repository's task work and for the product's project-management integration. GitHub Projects and Linear
 are not records. GitHub remains the code-review and CI host: pull requests, exact-SHA review comments, required
-checks and the secret scan are unchanged.
+checks and the secret scan are unchanged. *[Erratum, 13 December 2026 (NY141nCa, T42 F3): this citation previously read "baseline revision 1.9". D42 was recorded at provenance revision 1.8, and the goal anchor also cites "(D42, revision 1.8)"; the "1.9" suffix was a stale pointer. This is a provenance citation, not a pointer to the latest baseline revision, so it is corrected to 1.8, not bumped forward.]*
 
 Board: <https://trello.com/b/JiiGuQAi/vestry> — short link `JiiGuQAi`, board object id
 `6af5a1d2a86a7094d8f289dd`, workspace `Mission Control`. The short link is a human-readable pointer; automated
