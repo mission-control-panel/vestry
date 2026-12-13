@@ -1,6 +1,6 @@
 # Owner Gate-2 approval of design revision 7 — D51
 
-Date: 14 November 2026 (Owner local time, UTC+08; platform timestamps below are UTC).
+Date: 14 November 2026 (platform timestamps below are UTC). *[Erratum, 13 December 2026 (NY141nCa, T42 F1): the original annotation "Owner local time, UTC+08" is incorrect — the Owner's live Trello profile timezone is Asia/Calcutta (UTC+05:30), not UTC+08; the merge at 05:19:18Z corresponds to 10:49:18 IST. No local-time claim is asserted here; UTC timestamps are the record.]*
 Recorded by the Full-stack Engineer (T40) under the §4 change-control rule. Baseline record: REQUIREMENTS.md revision 1.10, decision D51.
 
 ## Decision recorded
@@ -54,7 +54,7 @@ The T39 verdict (`2026-11-13T23:41:08Z`) preceded the Owner merge (`2026-11-14T0
 
 Read live on 14 November 2026 with the Trello connector:
 
-- Card "[Vestry #29] [VES-16] Design §18-8", list **Done**; acceptance checklist 4/4 `COMPLETE`.
+- Card "[Vestry #29] [VES-16] Design §18-8", list **Done**; migrated source checklist 4/4 `COMPLETE`. *[Erratum, 13 December 2026 (NY141nCa, T42 F2): this Trello checklist is a migrated source checklist, not acceptance proof — LLD §12 (line 487) forbids treating a migrated checklist as acceptance evidence. The acceptance evidence for this Gate-2 approval is the T39 independent D39 review verdict (APPROVE, 12/12 checklist PASS, bound at head `4abdc6665f556631611ffdce408a6c52c625910e`) together with the Owner's own merge of PR #60, not the checklist.]*
 - Closeout comment `6af7f03f8301dd18a179b0d3` (`2026-11-14T05:23:11Z`) records the merge, the tree identity, the recomputed digest pair, post-merge CI, the verdict-first sequence and the pending-questions status.
 - Owner decision package comment `6af7ef0e32dd8cd94592b1fa` (`2026-11-14T05:18:06Z`) preceded the merge and presented the digest pair and the three policy questions with fail-closed defaults.
 
